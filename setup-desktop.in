@@ -58,15 +58,15 @@ case "$de" in
 		setup-xorg-base mate-desktop-environment ${BROWSER:-firefox} \
 			consolekit2 \
 			gvfs \
-			lightdm \
-			lightdm-gtk-greeter \
+			sddm \
 			polkit \
 			dbus \
 			dbus-x11 \
 			font-dejavu \
 			"$@"
 		rc-update add dbus
-		rc-update add lightdm
+		rc-update add sddm
+		rc-update add elogind
 		;;
 	xfce)
 		setup-xorg-base xfce4 ${BROWSER:-firefox} \
