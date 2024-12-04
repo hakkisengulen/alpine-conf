@@ -70,12 +70,11 @@ case "$de" in
 	xfce)
 		setup-xorg-base xfce4 ${BROWSER:-firefox} \
 			gvfs \
-			lightdm \
-			lightdm-gtk-greeter \
+			sddm \
 			polkit \
 			xfce4-terminal \
 			"$@"
-		rc-update add lightdm
+		rc-update add sddm
 		;;
 	lxqt)
 		setup-xorg-base ${BROWSER:-firefox} \
