@@ -4,6 +4,10 @@ PREFIX=@PREFIX@
 : ${LIBDIR=$PREFIX/lib}
 . "$LIBDIR/libalpine.sh"
 
+
+etc="$ROOT"etc
+proc="$ROOT"proc
+
 usage() {
 	cat <<-__EOF__
 		usage: setup-apkcache [-h] [DIR]
@@ -19,17 +23,21 @@ usage() {
 }
 
 is_mounted() {
-	awk '{print $2}' /proc/mounts | grep -q "^$1$"
+	if [ "$1" = "/" ]; then
+		# In a chroot we may not find this mount point in /proc/mounts
+		return 0
+	fi
+	awk '{print $2}' "$proc"/mounts | grep -q "^$1$"
 }
 
 find_fstab_mount_point() {
 	local dir="$1"
 	local res=
-	if ! [ -r "${ROOT}"etc/fstab ]; then
+	if ! [ -r "$etc"/fstab ]; then
 		return
 	fi
 	while [ -n "$dir" ]; do
-		res=$(awk "\$2 == \"$dir\" {print \$2}" "${ROOT}"etc/fstab)
+		res=$(awk "\$2 == \"$dir\" {print \$2}" "$etc"/fstab)
 		if [ -n "$res" ]; then
 			echo $res
 			return
@@ -89,14 +97,14 @@ has_mount_opt() {
 }
 
 is_mounted_ro() {
-	has_mount_opt ro "$1" /proc/mounts
+	has_mount_opt ro "$1" "$proc"/mounts
 }
 
 # get the fstype of the given mount point
 mount_fstype() {
 	# we only want the last mount in case there are several
 	awk -v mnt="$1" '$2 == "/" {fstype = mnt} END {print fstype}' \
-		/proc/mounts
+		"$proc"/mounts
 }
 
 apk_cache_help() {
@@ -121,12 +129,12 @@ shift $(( OPTIND - 1 ))
 
 # try auto detetect what we suggest
 suggestion=
-if [ -L "${ROOT}"etc/apk/cache ]; then
-	suggestion=$(readlink "${ROOT}"etc/apk/cache)
+if [ -L "$etc"/apk/cache ]; then
+	suggestion=$(readlink "$etc"/apk/cache)
 fi
 
-if [ -z "$suggestion" ] && [ -f "$ROOT"etc/lbu/lbu.conf ]; then
-	. "$ROOT"etc/lbu/lbu.conf
+if [ -z "$suggestion" ] && [ -f "$etc"/lbu/lbu.conf ]; then
+	. "$etc"/lbu/lbu.conf
 	if [ -n "$LBU_MEDIA" ]; then
 		suggestion=/media/$LBU_MEDIA/cache
 	fi
@@ -169,7 +177,7 @@ cleanup=
 
 if ! is_mounted "$mount"; then
 	# remove noauto that setup-lbu might have added
-	if has_mount_opt noauto "$mount" /etc/fstab; then
+	if has_mount_opt noauto "$mount" "$etc"/fstab; then
 		fstabtmp=$(mktemp)
 		awk -v mnt="$mount" \
 			'$2 != mnt {print $0}
@@ -177,8 +185,8 @@ if ! is_mounted "$mount"; then
 			 	sub(/noauto,|,noauto/, "", $4);
 				sub(/^noauto$/, "defaults", $4);
 				print $0
-			}' /etc/fstab > "$fstabtmp"
-		mv "$fstabtmp" /etc/fstab
+			}' "$etc"/fstab > "$fstabtmp"
+		mv "$fstabtmp" "$etc"/fstab
 	fi
 	mount "$mount" || exit 1
 elif is_mounted_ro "$mount"; then
@@ -187,11 +195,11 @@ elif is_mounted_ro "$mount"; then
 fi
 
 mkdir -p "$ROOT$cachedir"
-if [ -L "$ROOT"etc/apk/cache ]; then
-	rm -f "$ROOT"etc/apk/cache
+if [ -L "$etc"/apk/cache ]; then
+	rm -f "$etc"/apk/cache
 fi
-mkdir -p "$ROOT"etc/apk
-ln -s "$cachedir" "$ROOT"etc/apk/cache
+mkdir -p "$etc"/apk
+ln -s "$cachedir" "$etc"/apk/cache
 
 case "$cleanup" in
 	umount) umount "$mount";;

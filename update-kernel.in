@@ -30,6 +30,7 @@ PACKAGES=
 MKINITFS_ARGS=
 REPOSITORIES_FILE=/etc/apk/repositories
 KEYS_DIR=/etc/apk/keys
+CACHE_DIR=/etc/apk/cache
 SIGNALS="HUP INT TERM"
 tmpdir=
 features=
@@ -64,6 +65,7 @@ usage() {
 		         -C|--compression          Initramfs compression (see mkinitfs for options)
 		         -M|--media                Boot media directory layout
 		         -d|--keys-dir             Override directory of trusted keys for apk
+		         -c|--cache-dir            Override cache directory
 		         --repositories-file <f>   apk repositories file
 
 		On low-memory systems, you may want to point the TMPDIR environment variable to
@@ -74,8 +76,8 @@ usage() {
 }
 
 QUIET_OPT="--quiet"
-OPTS=$(getopt -l arch:,build-dir:,flavor:,feature:,modloopfw:,help,package:,modloopsign,verbose,apk-pubkey:,hostkeys,compression:,media,repositories-file:,keys-dir: \
-	-n $SCRIPT -o a:b:f:F:hp:svk:KC:Md: -- "$@") || usage 1
+OPTS=$(getopt -l arch:,build-dir:,flavor:,feature:,modloopfw:,help,package:,modloopsign,verbose,apk-pubkey:,hostkeys,compression:,media,repositories-file:,keys-dir:,cache-dir: \
+	-n $SCRIPT -o a:b:e:f:F:hp:svk:KC:Md:c: -- "$@") || usage 1
 
 eval set -- "$OPTS"
 while :; do
@@ -131,6 +133,10 @@ while :; do
 	-d|--keys-dir)
 		shift
 		KEYS_DIR="$1"
+		;;
+	-c|--cache-dir)
+		shift
+		CACHE_DIR="$1"
 		;;
 	--repositories-file)
 		shift
@@ -195,6 +201,7 @@ clean_up() {
 sign_modloop() {
 	local in="$1"
 	local abuild_conf="${ABUILD_CONF:-"/etc/abuild.conf"}"
+	[ -f "$abuild_conf" ] && . "$abuild_conf"
 	local abuild_home="${ABUILD_USERDIR:-"$HOME/.abuild"}"
 	local abuild_userconf="${ABUILD_USERCONF:-"$abuild_home/abuild.conf"}"
 	[ -f "$abuild_userconf" ] && . "$abuild_userconf"
@@ -228,12 +235,17 @@ fi
 tmpdir=$(mktemp -dt $SCRIPT.XXXXXX)
 ROOTFS=$tmpdir/root
 BOOT=$ROOTFS/boot
+CACHE_DIR_OPT="--cache-dir $CACHE_DIR"
+
+if ! [ -e "$CACHE_DIR" ]; then
+	CACHE_DIR_OPT=
+fi
 
 _apk() {
 	local cmd="$1"
 	shift
 
-	apk $cmd $QUIET_OPT -p $ROOTFS --arch "$ARCH" \
+	apk $cmd $QUIET_OPT $CACHE_DIR_OPT -p $ROOTFS --arch "$ARCH" \
 		--keys-dir $KEYS_DIR \
 		--repositories-file "$REPOSITORIES_FILE" $*
 }
@@ -262,8 +274,7 @@ if [ "$BUILDDIR" ]; then
 		INSTALL_DTBS_PATH='$ROOTFS/usr/lib/linux-$(KERNELRELEASE)'
 else
 	if [ -z "$PACKAGES" ]; then
-		PACKAGES="$(extra_pkgs "dahdi-linux-$FLAVOR" dahdi-linux)
-			$(extra_pkgs "xtables-addons-$FLAVOR")"
+		PACKAGES="$(extra_pkgs "xtables-addons-$FLAVOR")"
 	fi
 	PACKAGES="$PACKAGES linux-$FLAVOR linux-firmware"
 fi
@@ -283,8 +294,7 @@ DTBDIR=$ROOTFS/boot/dtbs-$FLAVOR
 find $ROOTFS/lib/modules \
 	   -name \*.ko.gz -exec gunzip {} + \
 	-o -name \*.ko.xz -exec unxz {} + \
-	-o -name \*.ko.zst -exec unzstd --rm {} + \
-	-o ! -name '' # don't fail if no files found. busybox find doesn't support -true
+	-o -name \*.ko.zst -exec unzstd --rm {} +
 $MOCK depmod -b $ROOTFS "$KVER"
 
 
@@ -296,12 +306,20 @@ mkdir $MODLOOP $STAGING
 cp -a $ROOTFS/lib/modules $MODLOOP
 mkdir -p $MODLOOP/modules/firmware
 find $ROOTFS/lib/modules -type f -name "*.ko*" | xargs modinfo -k $KVER -F firmware | sort -u | while read FW; do
-	for f in "$ROOTFS"/lib/firmware/$FW; do
+	for f in "$ROOTFS"/lib/firmware/$FW "$ROOTFS"/lib/firmware/$FW.xz "$ROOTFS"/lib/firmware/$FW.zst; do
 		if ! [ -e "$f" ]; then
 			continue
 		fi
-		install -pD "$f" "$MODLOOP/modules/firmware/${f#*/lib/firmware}"
+		target="$MODLOOP/modules/firmware/${f#*/lib/firmware}"
+		if [ -d "$f" ]; then
+			mkdir -p "${target%/*}"
+			cp -a "$f" "${target%/*}"
+			continue
+		fi
+		install -pD "$f" "$target"
 		# copy also all potentially associated files
+		f=${f%.zst}
+		f=${f%.xz}
 		for _file in "${f%.*}".*; do
 			install -pD "$_file" "$MODLOOP/modules/firmware/${_file#*/lib/firmware/}"
 		done
@@ -328,10 +346,16 @@ fi
 
 # include bluetooth firmware in modloop
 if [ -e "$ROOTFS"/lib/modules/*/kernel/drivers/bluetooth/btbcm.ko* ]; then
-	for _btfw in "$ROOTFS"/lib/firmware/brcm/*.hcd; do
+	for _btfw in "$ROOTFS"/lib/firmware/brcm/*.hcd*; do
 		install -pD "$_btfw" \
 			"$MODLOOP"/modules/firmware/brcm/"${_btfw##*/}"
 	done
+fi
+
+# include sof firmware when available
+if [ -e "$ROOTFS"/lib/firmware/intel/sof ]; then
+	mkdir -p "$MODLOOP"/modules/firmware/intel
+	cp -RP "$ROOTFS"/lib/firmware/intel/sof* "$MODLOOP"/modules/firmware/intel/
 fi
 
 case $ARCH in
@@ -375,9 +399,9 @@ if [ -d "$DTBDIR" ]; then
 	esac
 	mkdir -p "$_dtb"
 	_dtb=$(realpath "$_dtb")
-	cd "$DTBDIR"
+	cd_assert "$DTBDIR"
 	find -type f \( -name "*.dtb" -o -name "*.dtbo" \) | cpio -pudm "$_dtb" 2> /dev/null
-	cd "$_opwd"
+	cd_assert "$_opwd"
 fi
 
 if [ "$MNTDIR" ]; then

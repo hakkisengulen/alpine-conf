@@ -1,5 +1,3 @@
-#!/bin/sh
-
 PREFIX=@PREFIX@
 
 PROGRAM=$(basename $0)
@@ -34,13 +32,15 @@ die() {
 }
 
 init_tmpdir() {
-	local omask="$(umask)"
-	local __tmpd="/tmp/$PROGRAM-${$}-$(date +%s)-$RANDOM"
-	umask 077 || die "umask"
-	mkdir -p "$__tmpd" || exit 1
+	local __tmpd
+	__tmpd=$(mktemp -d /tmp/$PROGRAM-${$}-$(date +%s)-XXXXXXXXXX) ||
+		die "Failed to create tmp dir"
 	trap "rc=\$?; rm -fr \"$__tmpd\"; exit \$rc" 0
-	umask $omask
 	eval "$1=\"$__tmpd\""
+}
+
+cd_assert() {
+	cd "$1" || die "Failed to cd into ${2:-$1}"
 }
 
 default_read() {

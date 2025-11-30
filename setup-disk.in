@@ -362,6 +362,11 @@ setup_grub() {
 	GRUB_CMDLINE_LINUX_DEFAULT="modules=$modules $kernel_opts"
 	EOF
 
+	# Use Xen hypervisor as default, which is second in grub menu
+	if [ "$(openrc --sys)" = "XEN0" ]; then
+		echo "GRUB_DEFAULT=1" >> "$mnt"/etc/default/grub
+	fi
+
 	case "$initfs_features" in
 		*zfs*) echo "GRUB_FS=zfs" >> "$mnt"/etc/default/grub;;
 	esac
@@ -419,10 +424,16 @@ setup_raspberrypi_bootloader() {
 
 # detect which firmware packages to install, if any
 select_firmware_pkgs() {
-	local firmware_pkgs="$( (cd "${ROOT}sys/module/" 2>/dev/null && echo *) \
+	local firmware_pkgs="$( (cd_assert "${ROOT}sys/module/" 2>/dev/null && echo *) \
 		| xargs modinfo -F firmware 2>/dev/null \
 		| awk -F/ '{print $1 == $0 ? "linux-firmware-other" : "linux-firmware-"$1}' \
 		| sort -u)"
+	# add wireless-regdb if we have anything wireless
+	# https://gitlab.alpinelinux.org/alpine/aports/-/issues/17305
+	set -- "${ROOT}sys/class/net"/*/wireless
+	if [ -d "$1" ]; then
+		firmware_pkgs="$firmware_pkgs wireless-regdb"
+	fi
 	# filter out non-existing packages like linux-firmware-b43
 	# https://gitlab.alpinelinux.org/alpine/alpine-conf/-/issues/10530
 	apk search --quiet --exact ${firmware_pkgs:-linux-firmware-none}
@@ -446,6 +457,7 @@ install_mounted_root() {
 	local pvs= dev= rootdev= cryptdev= bootdev= extlinux_raidopt= root= modules=
 	local kernel_opts="$KERNELOPTS"
 	[ "$ARCH" = "s390x" ] && initfs_features="$initfs_features qeth dasd_mod"
+	[ "$ARCH" = "aarch64" ] && initfs_features="$initfs_features phy"
 	is_rpi && initfs_features="base mmc usb"
 
 	rootdev=$(find_mount_dev "$mnt")
@@ -556,7 +568,7 @@ install_mounted_root() {
 	if [ -n "$SWAP_DEVICES" ]; then
 		local swap_dev
 		for swap_dev in $SWAP_DEVICES; do
-			printf "%s\tswap\tswap\tdefaults\t0 0\n" \
+			printf "%s\tnone\tswap\tdefaults\t0 0\n" \
 				"$(uuid_or_device $swap_dev)" \
 				>> "$mnt"/etc/fstab
 		done
@@ -650,6 +662,10 @@ install_mounted_root() {
 	done
 
 	init_chroot_mounts "$mnt"
+	if [ "$BOOTSTRAP_USR_MERGED" = "1" ]; then
+		mkdir -p "$mnt"/usr/lib "$mnt"/usr/bin "$mnt"/usr/sbin
+		ln -s usr/bin usr/sbin usr/lib "$mnt"/
+	fi
 	apk add --root "$mnt" $apkflags --overlay-from-stdin \
 		$repoflags $pkgs <$ovlfiles
 	local ret=$?
@@ -699,11 +715,9 @@ find_swap_size() {
 
 # figure out decent default EFI partition size in mega bytes
 find_efi_size() {
-	local diskdevs="$*"
-
-	local blocksize=$(cat "$(echo "$diskdevs" | sed -E "s:/?dev/([^ ]+):${ROOT}sys/block/\1/queue/logical_block_size:g")" \
+	local blocksize=$(cat $(echo "$@" | sed -E "s:/?dev/([^ ]+):${ROOT}sys/block/\1/queue/logical_block_size:g") \
 		| sort -n | tail -n 1 || echo 512)
-	local disksize_blk=$(cat "$(echo "$diskdevs" | sed -E "s:/?dev/([^ ]+):${ROOT}sys/block/\1/size:g")" \
+	local disksize_blk=$(cat $(echo "$@" | sed -E "s:/?dev/([^ ]+):${ROOT}sys/block/\1/size:g") \
 		| sort -n | tail -n 1 || echo 0)
 	local disksize_mb=$(( blocksize * disksize_blk / 1024 / 1024 ))
 
@@ -996,7 +1010,7 @@ setup_swap_dev() {
 	SWAP_DEVICES=
 	for swap_dev in "$@"; do
 		$MOCK mkswap $swap_dev >/dev/null
-		printf "%s\tswap\t\tswap\tdefaults 0 0\n" \
+		printf "%s\tnone\t\tswap\tdefaults 0 0\n" \
 			"$(uuid_or_device $swap_dev)" >> "${ROOT}etc/fstab"
 		SWAP_DEVICES="$SWAP_DEVICES $swap_dev"
 	done
@@ -1419,7 +1433,7 @@ ask_disk() {
 
 usage() {
 	cat <<-__EOF__
-		usage: setup-disk [-hLqrve] [-k kernelflavor] [-m MODE] [-o apkovl] [-s SWAPSIZE]
+		usage: setup-disk [-hLqrve] [-k kernelflavor] [-m MODE] [-o apkovl] [-s SWAP_SIZE]
 		                  [-w FILE] [MOUNTPOINT | DISKDEV...]
 
 		Install alpine on harddisk.
@@ -1440,14 +1454,14 @@ usage() {
 		 -L  Use LVM to manage partitions
 		 -q  Exit quietly if no disks are found
 		 -r  Enable software raid1 with single disk
-		 -s  Use SWAPSIZE MB instead of autodetecting swap size (Use 0 to disable swap)
+		 -s  Use SWAP_SIZE MB instead of autodetecting swap size (Use 0 to disable swap)
 		 -v  Be more verbose about what is happening
 		 -w  Write selected install mode to FILE
 
 		If BOOTLOADER is specified, the specified bootloader will be used.
 		If no bootloader is specified, the default bootloader is syslinux(extlinux)
 		except when EFI is detected or explicitly set by USE_EFI which will select grub.
-		Supported bootloaders are: grub, syslinux
+		Supported bootloaders are: grub, syslinux, zipl, raspberrypi-bootloader, u-boot, none
 
 		If KERNELOPTS is specified, it will be appended to the kernel boot parameters.
 		Default is: quiet
@@ -1463,6 +1477,12 @@ usage() {
 		  boot: ext2, ext3, ext4, btrfs, xfs, vfat(EFI)
 		  root: ext2, ext3, ext4, btrfs, xfs
 		   var: ext2, ext3, ext4, btrfs, xfs
+
+		If DEFAULT_DISK is specified (device name) and none are set in command-line,
+		that disk is proposed by default in dialogs for use.
+
+		If ERASE_DISKS is specified (full device path), that disk will be processed
+		without use confirmation dialog (no dialogs if command-line target set same).
 	__EOF__
 	exit $1
 }
@@ -1534,7 +1554,7 @@ case "$ARCH" in
 	x86*) 		: ${BOOTLOADER:=syslinux};;
 	ppc64le)	: ${BOOTLOADER:=grub};;
 	s390x) 		: ${BOOTLOADER:=zipl};;
-	arm*|aarch64) : ${BOOTLOADER:=u-boot};;
+	arm*|aarch64|riscv64) : ${BOOTLOADER:=u-boot};;
 esac
 
 if [ -d "$1" ]; then
@@ -1570,10 +1590,13 @@ while [ -z "$disks" ]; do
 
 	# ask to unmount the boot mmc for rpi and similar
 	modloop_media=$(find_modloop_media)
+	modloop_disk="/dev/$(cat /sys/dev/block/"$(mountpoint -d "$modloop_media" | cut -d ':' -f 1):0/uevent" \
+		| grep "DEVNAME\=" | cut -d '=' -f 2)"
 
-	if [ -z "$modloop_media" ] || ! ask_yesno "No disks available. Try boot media $modloop_media? (y/n)" n; then
-		[ -z "$QUIET" ] && echo "No disks found." >&2
-		exit 0
+	if [ -z "$modloop_media" ] || ! [ "$ERASE_DISKS" = "$modloop_disk" ] && \
+		! ask_yesno "No disks available. Try boot media $modloop_media? (y/n)" n; then
+			[ -z "$QUIET" ] && echo "No disks found." >&2
+			exit 0
 	fi
 
 	DO_UMOUNT=1 modloop_media=$modloop_media copy-modloop
@@ -1597,6 +1620,10 @@ else
 	for i in $resp; do
 		diskdevs="$diskdevs /dev/$i"
 	done
+fi
+
+if [ -z "$SWAP_SIZE" ]; then
+	SWAP_SIZE=$(find_swap_size $diskdevs)
 fi
 
 if [ -n "$diskdevs" ] && [ -z "$DISK_MODE" ]; then
@@ -1627,7 +1654,7 @@ if [ -n "$diskdevs" ] && [ -z "$DISK_MODE" ]; then
 		nolvm) USE_LVM="";;
 		crypt)
 			USE_CRYPT="_crypt"
-			if [ -n "$SWAP_SIZE" ]; then
+			if [ "$SWAP_SIZE" -gt 0 ]; then
 				USE_LVM="_lvm"
 			fi
 			;;
@@ -1640,7 +1667,7 @@ if [ -n "$diskdevs" ] && [ -z "$DISK_MODE" ]; then
 		cryptsys)
 			resp=${resp#crypt}
 			USE_CRYPT="_crypt"
-			if [ -n "$SWAP_SIZE" ]; then
+			if [ "$SWAP_SIZE" -gt 0 ]; then
 				USE_LVM="_lvm"
 			fi
 			break
@@ -1648,10 +1675,6 @@ if [ -n "$diskdevs" ] && [ -z "$DISK_MODE" ]; then
 		esac
 	done
 	DISK_MODE="$resp"
-fi
-
-if [ -z "$SWAP_SIZE" ]; then
-	SWAP_SIZE=$(find_swap_size $diskdevs)
 fi
 
 if [ -n "$USE_EFI" ] && [ -z "$USE_CRYPT" ] && [ -z "$BOOT_SIZE" ]; then

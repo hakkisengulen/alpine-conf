@@ -39,7 +39,7 @@ show_tz_list() {
 			z="$z ${i##*/}"
 		fi
 	done
-	( cd $path && ls --color=never -Cd $z )
+	( cd_assert $path && ls --color=never -Cd $z )
 }
 
 setup_tz() {
@@ -91,7 +91,8 @@ fi
 apk add --no-progress --quiet $pkg || die "Failed to install tzdata package"
 
 if [ -n "$apkdel" ]; then
-	trap "apk del --no-progress --quiet $apkdel" EXIT HUP INT TERM
+	trap "exit 1" INT TERM HUP
+	trap "apk del --no-progress --quiet $apkdel" EXIT
 fi
 
 if [ -L "${ROOT}"etc/zoneinfo/localtime ]; then
@@ -108,21 +109,20 @@ else
 	while true; do
 		show_tz_list
 		echo ""
-		ask "Which timezone are you in?" "$default_timezone"
-		timezone="$resp"
+		ask "Which timezone are you in? (or '?' or 'none')" "$default_timezone"
+		timezone=$(printf %s "$resp" | sed 's/\/\+/\//g; s/\/$//')
 		case "$timezone" in
 			none|abort) break;;
-			"") continue;;
-			"?") show_tz_list; continue;;
+			""|"?") continue;;
 		esac
 
 		while [ -d "$zroot/$timezone" ]; do
 			show_tz_list "$timezone"
 			echo ""
-			ask "What sub-timezone of '$timezone' are you in?"
-			zone="$resp"
+			ask "What sub-timezone of '$timezone' are you in? (or '?')"
+			zone=$(printf %s "$resp" | sed 's/\/\+/\//g; s/\/$//')
 			case "$zone" in
-				"?") show_tz_list "$timezone"; continue;;
+				""|"?") continue;;
 			esac
 			default_timezone="$timezone"
 			timezone="$timezone/$zone"

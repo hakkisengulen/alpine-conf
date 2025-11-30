@@ -9,9 +9,11 @@ init_tests \
 	setup_disk_func_setup_partitions_dos \
 	setup_disk_func_setup_partitions_gpt \
 	setup_disk_func_find_efi_size \
+	setup_disk_func_find_efi_size_multi \
 	setup_disk_func_uuid_or_device \
 	setup_disk_non_existing_block_dev \
 	setup_disk_sys \
+	setup_disk_sys_wifi \
 	setup_disk_install_mounted_root_nvme \
 	setup_disk_install_mounted_root_efi \
 	setup_disk_install_mounted_root_efi_boot \
@@ -52,11 +54,6 @@ fake_disk() {
 
 fake_partition() {
 	mkdir -p sys/block/$1/$1$2/holders
-}
-
-fake_mount() {
-	mkdir -p proc
-	echo "$1" >> proc/mounts
 }
 
 fake_raid() {
@@ -208,6 +205,26 @@ setup_disk_func_find_efi_size_body() {
 	done
 }
 
+setup_disk_func_find_efi_size_multi_body() {
+	init_env
+	# size:blocksize:expected
+	for i in 10000::512 4000::264 1000::160 \
+			10000:4096:512 4000:4096:264 1000:4096:264; do
+
+		local diskdata=${i%:*}
+		local disksize=${diskdata%:*}
+		local blocksize=${diskdata#*:}
+		local expected=${i##*:}
+
+		fake_disk vda $disksize $blocksize
+		fake_disk vdb $disksize $blocksize
+		SETUP_DISK_TESTFUNC=find_efi_size \
+			atf_check -s exit:0 \
+			-o match:"^$expected$" \
+			setup-disk /dev/vda /dev/vdb
+	done
+}
+
 setup_disk_func_uuid_or_device_body() {
 	init_env
 	fake_bin blkid <<-EOF
@@ -270,9 +287,21 @@ setup_disk_sys_body() {
 		-o match:"^ext4$"\
 		awk '$2 == "/boot" {print $3}' mnt/etc/fstab
 	atf_check \
-		-o match:"^swap$"\
-		awk '$2 == "swap" {print $3}' mnt/etc/fstab
+		-o inline:"none\n"\
+		awk '$3 == "swap" {print $2}' mnt/etc/fstab
 }
+
+setup_disk_sys_wifi_body() {
+	atf_require_prog sfdisk
+	init_env
+	fake_disk vda
+	mkdir -p proc etc sys/class/net/wlan0/wireless
+	touch proc/mounts etc/fstab
+	ERASE_DISKS=/dev/vda atf_check \
+		-o match:"apk add.*wireless-regdb" \
+		setup-disk -m sys /dev/vda
+}
+
 
 setup_disk_install_mounted_root_nvme_body() {
 	init_env
