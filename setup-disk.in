@@ -826,7 +826,7 @@ init_progs() {
 		vfat) fstools="$fstools dosfstools";;
 		esac
 	done
-	apk add --quiet sfdisk $cryptpkg $lvmpkg $raidpkg $fstools $@
+	apk add --quiet partx sfdisk wipefs $cryptpkg $lvmpkg $raidpkg $fstools $@
 }
 
 show_disk_info() {
@@ -865,8 +865,8 @@ setup_partitions() {
 	shift
 	supported_part_label "$DISKLABEL" || return 1
 
-	# create clean disk label
-	echo "label: $DISKLABEL" | sfdisk --quiet "$diskdev"
+	# wipe partiton table
+	$MOCK wipefs -af "$diskdev"* >/dev/null
 
 	# initialize MBR for syslinux only
 	if [ "$BOOTLOADER" = "syslinux" ] && [ -f "$MBR" ]; then
@@ -882,7 +882,10 @@ setup_partitions() {
 			*) echo ",$line" ;;
 			esac
 		done
-	) | sfdisk --quiet --wipe-partitions always --label "$DISKLABEL" "$diskdev" || return 1
+	) | sfdisk --quiet --no-reread --force --label "$DISKLABEL" "$diskdev" || return 1
+
+	# sfdisk partition refresh may fail if disk is used (in-place setup)
+	$MOCK partx -u "$diskdev" >/dev/null
 }
 
 # set up optional raid and create filesystem on boot device.
