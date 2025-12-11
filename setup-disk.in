@@ -1584,24 +1584,24 @@ check_dasd
 
 diskdevs=
 
-# no disks so lets exit quietly.
-while [ -z "$disks" ]; do
-	disks=$(find_disks)
-	[ -n "$disks" ] && break
-
-	# ask to unmount the boot mmc for rpi and similar
-	modloop_media=$(find_modloop_media)
+# ask to unmount the boot mmc for rpi and similar
+$MOCK eval modloop_media=$($MOCK find_modloop_media)
+if  [ -n "$modloop_media" ]; then
 	modloop_disk="/dev/$(cat /sys/dev/block/"$(mountpoint -d "$modloop_media" | cut -d ':' -f 1):0/uevent" \
 		| grep "DEVNAME\=" | cut -d '=' -f 2)"
 
-	if [ -z "$modloop_media" ] || ! [ "$ERASE_DISKS" = "$modloop_disk" ] && \
-		! ask_yesno "No disks available. Try boot media $modloop_media? (y/n)" n; then
-			[ -z "$QUIET" ] && echo "No disks found." >&2
-			exit 0
+	if [ "$ERASE_DISKS" = "$modloop_disk" ] || \
+		ask_yesno "Allow use of boot media $modloop_media? (y/n)" n; then
+				DO_UMOUNT=1 modloop_media=$modloop_media copy-modloop
 	fi
+fi
 
-	DO_UMOUNT=1 modloop_media=$modloop_media copy-modloop
-done
+# no disks so lets exit quietly.
+disks=$(find_disks)
+if [ -z "$disks" ]; then
+	[ -z "$QUIET" ] && echo "No disks found." >&2
+	exit 0
+fi
 
 if [ $# -gt 0 ]; then
 	# check that they are
