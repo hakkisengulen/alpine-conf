@@ -426,7 +426,7 @@ config_vlan() {
 
 usage() {
 	cat <<-__EOF__
-		usage: setup-interfaces [-abhir] [-p ROOT]
+		usage: setup-interfaces [-abhir] [-p ROOT] [-w WIFIOPTS]
 
 		Setup network interfaces
 
@@ -434,9 +434,19 @@ usage() {
 		 -a  Automatic interface setup using DHCP
 		 -b  Ask for bridging of interfaces
 		 -h  Show this help
-		 -i  Read new contents of ${ROOT}etc/network/interfaces from stdin
+		 -i  File path to interface file to import, or alternatively
+		     read content for ${ROOT}etc/network/interfaces from stdin
 		 -p  Set the system root to operate in
 		 -r  Restart the networking service after the setup
+		 -w  path to wpa_supplicant.conf file to import
+
+		 If INTERFACESOPTS is specified, the file it refers to (or content)
+		 is used as ${ROOT}etc/network/interfaces (overrules -i option).
+		 Setting it to "none" leaves interfaces file untouched.
+
+		 If WIFIOPTS is specified, the file it refers to is imported as
+		 ${ROOT}etc/wpa_supplicant/wpa_supplicant.conf (overrules -w option).
+
 	__EOF__
 	exit $1
 }
@@ -611,14 +621,15 @@ auto_setup() {
 ask_bridge=
 is_xen_dom0 && ask_bridge=1
 
-while getopts "abhip:r" opt; do
+while getopts "abhip:rw:" opt; do
 	case $opt in
 		a) auto=1;;
 		b) ask_bridge=1;;
 		h) usage 0;;
-		i) STDINPUT=1;;
+		i) STDINPUT=1;  [ "${2#-}" = "$2" ] &&  : ${INTERFACESOPTS:="$2"} && shift; shift;;
 		p) ROOT=$OPTARG;;
 		r) restart=1;;
+		w) : ${WIFIOPTS:="$OPTARG"};;
 		'?') usage "1" >&2;;
 	esac
 done
@@ -628,12 +639,25 @@ if [ "$1" = none ]; then
 fi
 
 mkdir -p $ROOT/etc/network
-if [ "$STDINPUT" = "1" ]; then
-	cat > $ROOT/etc/network/interfaces
+if [ -n "$INTERFACESOPTS" ] || [ "$STDINPUT" = "1" ]; then
+	: ${INTERFACESOPTS:="$(cat)"}
+	if [ -n "$INTERFACESOPTS" ] && ! [ "$INTERFACESOPTS" = "none" ]; then
+		if [ -f "$INTERFACESOPTS" ]; then
+			cp -f "$INTERFACESOPTS" $ROOT/etc/network/interfaces
+		else
+			echo "$INTERFACESOPTS" > $ROOT/etc/network/interfaces
+		fi
+	fi
 elif [ -n "$auto" ]; then
 	auto_setup
 else
 	prompt_for_interfaces
+fi
+
+if [ -f "$WIFIOPTS" ]; then
+	apk add --quiet --no-progress wpa_supplicant
+	rc-update --quiet add wpa_supplicant boot
+	cp -f "$WIFIOPTS" $ROOT/etc/wpa_supplicant/wpa_supplicant.conf
 fi
 
 if [ -n "$restart" ]; then
