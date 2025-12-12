@@ -109,7 +109,8 @@ if [ -n "$CREATEANSWERFILE" ]; then
 		# Set device manager to mdev
 		DEVDOPTS=mdev
 
-		# Contents of /etc/network/interfaces
+		# Path to file (or actual content) to import as /etc/network/interfaces
+		# Setting to "none" leaves interfaces file untouched
 		INTERFACESOPTS="auto lo
 		iface lo inet loopback
 
@@ -117,6 +118,9 @@ if [ -n "$CREATEANSWERFILE" ]; then
 		iface eth0 inet dhcp
 		hostname alpine-test
 		"
+
+		# Path to file to import as /etc/wpa_supplicant/wpa_supplicant.conf
+		WIFIOPTS="/path/to/file"
 
 		# Search domain of example.com, Google public nameserver
 		# DNSOPTS="-d example.com 8.8.8.8"
@@ -203,13 +207,9 @@ fi
 echo -e ""
 print_heading2 " Interface"
 print_heading2 "-----------"
-if [ -n "$INTERFACESOPTS" ]; then
-	if [ "$INTERFACESOPTS" != none ]; then
-		printf "$INTERFACESOPTS" | setup-interfaces -i ${rst_if:+-r}
-	fi
-else
-	setup-interfaces ${quick:+-a} ${rst_if:+-r}
-fi
+[ -n "$INTERFACESOPTS" ] && export INTERFACESOPTS
+[ -n "$WIFIOPTS" ] && export WIFIOPTS
+setup-interfaces ${quick:+-a} ${rst_if:+-r}
 
 # setup up dns if no dhcp was configured
 if [ -f "$ROOT"/etc/network/interfaces ] && ! grep -q '^iface.*dhcp' "$ROOT"/etc/network/interfaces; then
